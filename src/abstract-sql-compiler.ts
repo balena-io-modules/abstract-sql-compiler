@@ -598,6 +598,8 @@ export interface SqlModel {
 }
 
 export interface EngineInstance {
+	optimizeSchema: typeof optimizeSchema;
+	generateRuleSlug: typeof generateRuleSlug;
 	compileSchema: (abstractSqlModel: AbstractSqlModel) => SqlModel;
 	compileRule: (
 		abstractSQL: AbstractSqlQuery,
@@ -1241,7 +1243,7 @@ const generateExport = (engine: Engines, ifNotExists: boolean) => {
 		getReferencedFields,
 		getRuleReferencedFields,
 		getModifiedFields,
-	};
+	} satisfies EngineInstance;
 };
 export { optimizeSchema };
 export const postgres = generateExport(Engines.postgres, true);
