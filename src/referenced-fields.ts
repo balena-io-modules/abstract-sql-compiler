@@ -121,19 +121,37 @@ const getRuleReferencedScope = (
 ): { scope: RuleReferencedScope; currentlyScopedAliases: string[] } => {
 	const currentlyScopedAliases: string[] = [];
 	scope = { ...scope };
-	const sourceNodes = rulePart.filter(
-		(n): n is FromNode | JoinTypeNodes => isFromNode(n) || isJoinNode(n),
-	);
-	// With an outer join, rows of the outer joined table (and for right/full joins the other tables too)
-	// can affect the result in either direction, so we treat all of them as unknown
-	if (
-		sourceNodes.some(
-			(n) => n[0] === 'LeftJoin' || n[0] === 'RightJoin' || n[0] === 'FullJoin',
-		)
-	) {
-		isSafe = IsSafe.Unknown;
-	}
-	sourceNodes.forEach((node) => {
+	// The froms are compiled before the joins, which then chain onto the last from in order
+	const sourceNodes = [
+		...rulePart.filter(isFromNode),
+		...rulePart.filter(isJoinNode),
+	];
+	for (const node of sourceNodes) {
+		// Every row of a join's preserved side produces result rows of its own, either
+		// matched or null extended, which no other row of that side affects. So, whatever
+		// the `ON`/`WHERE` conditions are, inserting rows into it can only add result rows
+		// and deleting them can only remove result rows, exactly as for a table in the from.
+		// Rows of the nullable side however can turn null extended rows into matched rows
+		// and vice versa, which can affect the result in either direction (eg an `IS NULL`
+		// anti-join), so we treat the nullable side as unknown
+		let nodeIsSafe = isSafe;
+		switch (node[0]) {
+			case 'LeftJoin':
+				nodeIsSafe = IsSafe.Unknown;
+				break;
+			case 'FullJoin':
+				nodeIsSafe = IsSafe.Unknown;
+			// eslint-disable-next-line no-fallthrough -- Fallthrough
+			case 'RightJoin':
+				// We treat everything before a right/full join as its nullable side. Only the last
+				// from and the joins after it really are, as `FROM a, b RIGHT JOIN c` binds as
+				// `a, (b RIGHT JOIN c)`, but treating the other froms as unknown as well is still
+				// sound, it only means they're tracked for more operations than necessary
+				for (const alias of currentlyScopedAliases) {
+					scope[alias] = { ...scope[alias], isSafe: IsSafe.Unknown };
+				}
+				break;
+		}
 		const nested = node[1];
 		if (nested[0] === 'Alias') {
 			const [, from, alias] = nested;
@@ -143,7 +161,7 @@ const getRuleReferencedScope = (
 			currentlyScopedAliases.push(alias);
 			switch (from[0]) {
 				case 'Table':
-					scope[alias] = { tableName: from[1], isSafe };
+					scope[alias] = { tableName: from[1], isSafe: nodeIsSafe };
 					break;
 				case 'SelectQuery':
 					// Ignore SelectQuery in the From as we'll handle any fields it selects
@@ -152,7 +170,7 @@ const getRuleReferencedScope = (
 					// and avoid false positives
 					scope[alias] = {
 						tableName: '',
-						isSafe,
+						isSafe: nodeIsSafe,
 						starSources: getStarSources(from),
 					};
 					break;
@@ -161,11 +179,11 @@ const getRuleReferencedScope = (
 			}
 		} else if (nested[0] === 'Table') {
 			currentlyScopedAliases.push(nested[1]);
-			scope[nested[1]] = { tableName: nested[1], isSafe };
+			scope[nested[1]] = { tableName: nested[1], isSafe: nodeIsSafe };
 		} else {
 			throw Error(`Unsupported FromNode for scoping: ${nested[0]}`);
 		}
-	});
+	}
 	return { scope, currentlyScopedAliases };
 };
 // Fields that a derived table selects via `*` are never referenced inside of it, so record
