@@ -137,6 +137,15 @@ const getRuleReferencedScope = (
 	});
 	return { scope, currentlyScopedAliases };
 };
+const getTableReferences = (
+	referencedFields: RuleReferencedFields,
+	tableName: string,
+) =>
+	(referencedFields[tableName] ??= {
+		create: [],
+		update: [],
+		delete: [],
+	});
 const addReference = (
 	referencedFields: RuleReferencedFields,
 	scope: RuleReferencedScope,
@@ -147,18 +156,14 @@ const addReference = (
 	// The scoped tableName is empty in the case of an aliased from query
 	// and those fields will be covered when we recurse into them
 	if (a.tableName !== '') {
-		referencedFields[a.tableName] ??= {
-			create: [],
-			update: [],
-			delete: [],
-		};
+		const tableRefs = getTableReferences(referencedFields, a.tableName);
 		if (a.isSafe !== IsSafe.Insert) {
-			referencedFields[a.tableName].create.push(fieldName);
+			tableRefs.create.push(fieldName);
 		}
 		if (a.isSafe !== IsSafe.Delete) {
-			referencedFields[a.tableName].delete.push(fieldName);
+			tableRefs.delete.push(fieldName);
 		}
-		referencedFields[a.tableName].update.push(fieldName);
+		tableRefs.update.push(fieldName);
 	}
 };
 const $getRuleReferencedFields = (
@@ -190,6 +195,23 @@ const $getRuleReferencedFields = (
 					currentlyScopedAliases,
 				});
 			});
+			// Inserting/deleting rows of a table in the from can affect the rule even when
+			// none of its fields are referenced, eg `NOT EXISTS (SELECT 1 FROM a, b WHERE b.x = 1)`,
+			// so make sure those operations are tracked for every table we select from.
+			// We use '' as it means that only operations that affect every field will match against it
+			for (const aliasName of currentlyScopedAliases) {
+				const { tableName, isSafe: aliasIsSafe } = scope[aliasName];
+				if (tableName === '') {
+					continue;
+				}
+				const tableRefs = getTableReferences(referencedFields, tableName);
+				if (aliasIsSafe !== IsSafe.Insert && tableRefs.create.length === 0) {
+					tableRefs.create.push('');
+				}
+				if (aliasIsSafe !== IsSafe.Delete && tableRefs.delete.length === 0) {
+					tableRefs.delete.push('');
+				}
+			}
 			return;
 		case 'ReferencedField': {
 			const [, aliasName, fieldName] = rulePart;
