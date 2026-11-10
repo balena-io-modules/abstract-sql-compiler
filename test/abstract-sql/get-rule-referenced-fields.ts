@@ -448,3 +448,282 @@ describe('getRuleReferencedFields', () => {
 		});
 	});
 });
+
+describe('getRuleReferencedFields with derived tables', () => {
+	it('should track fields selected via `*` in a derived table', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					[
+						'From',
+						[
+							'Alias',
+							[
+								'SelectQuery',
+								['Select', [['Field', '*']]],
+								['From', ['Table', 'b']],
+							],
+							'sq',
+						],
+					],
+					['Where', ['Equals', ['ReferencedField', 'sq', 'x'], ['Number', 1]]],
+				],
+			]),
+		).to.deep.equal({
+			b: {
+				create: ['', 'x'],
+				update: ['x'],
+				delete: ['', 'x'],
+			},
+		});
+	});
+
+	it('should track fields selected via `alias.*` in a derived table', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					[
+						'From',
+						[
+							'Alias',
+							[
+								'SelectQuery',
+								['Select', [['ReferencedField', 'b.0', '*']]],
+								['From', ['Alias', ['Table', 'b'], 'b.0']],
+								['From', ['Alias', ['Table', 'c'], 'c.0']],
+								[
+									'Where',
+									[
+										'Equals',
+										['ReferencedField', 'b.0', 'c'],
+										['ReferencedField', 'c.0', 'id'],
+									],
+								],
+							],
+							'sq',
+						],
+					],
+					['Where', ['Equals', ['Field', 'x'], ['Number', 1]]],
+				],
+			]),
+		).to.deep.equal({
+			b: {
+				create: ['c', 'x'],
+				update: ['c', 'x'],
+				delete: ['c', 'x'],
+			},
+			c: {
+				create: ['id'],
+				update: ['id'],
+				delete: ['id'],
+			},
+		});
+	});
+
+	it('should track fields selected via `*` through nested derived tables', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					[
+						'From',
+						[
+							'Alias',
+							[
+								'SelectQuery',
+								['Select', [['ReferencedField', 'sq1', '*']]],
+								[
+									'From',
+									[
+										'Alias',
+										[
+											'SelectQuery',
+											['Select', [['Field', '*']]],
+											['From', ['Table', 'b']],
+										],
+										'sq1',
+									],
+								],
+							],
+							'sq2',
+						],
+					],
+					['Where', ['Equals', ['ReferencedField', 'sq2', 'x'], ['Number', 1]]],
+				],
+			]),
+		).to.deep.equal({
+			b: {
+				create: ['', 'x'],
+				update: ['x'],
+				delete: ['', 'x'],
+			},
+		});
+	});
+});
+
+describe('getRuleReferencedFields with whole row references', () => {
+	it('should fail for a whole row reference to a table used as a value', () => {
+		// The value depends on every field of `b`, so an update of any of them can affect the rule
+		expect(() =>
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Table', 'b']],
+					[
+						'Where',
+						[
+							'Equals',
+							['FnCall', 'f', ['ReferencedField', 'b', '*']],
+							['Number', 1],
+						],
+					],
+				],
+			]),
+		).to.throw(
+			Error,
+			"Cannot get the referenced fields of a whole row reference used as a value: 'b.*'",
+		);
+	});
+
+	it('should fail for a whole row reference to a derived table used as a value', () => {
+		expect(() =>
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					[
+						'From',
+						[
+							'Alias',
+							[
+								'SelectQuery',
+								['Select', [['Field', '*']]],
+								['From', ['Table', 'b']],
+							],
+							'sq',
+						],
+					],
+					[
+						'Where',
+						[
+							'Equals',
+							['FnCall', 'f', ['ReferencedField', 'sq', '*']],
+							['Number', 1],
+						],
+					],
+				],
+			]),
+		).to.throw(
+			Error,
+			"Cannot get the referenced fields of a whole row reference used as a value: 'sq.*'",
+		);
+	});
+
+	it('should fail for a whole row reference used as a value in a select list', () => {
+		expect(() =>
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'Exists',
+				[
+					'SelectQuery',
+					['Select', [['ToJSON', ['ReferencedField', 'b', '*']]]],
+					['From', ['Table', 'b']],
+				],
+			]),
+		).to.throw(
+			Error,
+			"Cannot get the referenced fields of a whole row reference used as a value: 'b.*'",
+		);
+	});
+
+	it('should fail for an unqualified whole row reference used as a value', () => {
+		expect(() =>
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Table', 'b']],
+					['Where', ['Equals', ['FnCall', 'f', ['Field', '*']], ['Number', 1]]],
+				],
+			]),
+		).to.throw(
+			Error,
+			"Cannot get the referenced fields of a whole row reference used as a value: '*'",
+		);
+	});
+
+	it('should not track a `*` in the select list of a correlated EXISTS on the outer table', () => {
+		// The unqualified `*` applies to every scoped alias, which includes the outer `a`
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Table', 'a']],
+					[
+						'Where',
+						[
+							'Exists',
+							[
+								'SelectQuery',
+								['Select', [['Field', '*']]],
+								['From', ['Table', 'b']],
+								[
+									'Where',
+									[
+										'Equals',
+										['ReferencedField', 'b', 'x'],
+										['ReferencedField', 'a', 'y'],
+									],
+								],
+							],
+						],
+					],
+				],
+			]),
+		).to.deep.equal({
+			a: {
+				create: ['y'],
+				update: ['y'],
+				delete: [],
+			},
+			b: {
+				create: ['x'],
+				update: ['x'],
+				delete: [],
+			},
+		});
+	});
+
+	it('should allow a whole row reference in the select list of an EXISTS', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'Exists',
+				[
+					'SelectQuery',
+					['Select', [['ReferencedField', 'b', '*']]],
+					['From', ['Table', 'b']],
+					['Where', ['Equals', ['ReferencedField', 'b', 'x'], ['Number', 1]]],
+				],
+			]),
+		).to.deep.equal({
+			b: {
+				create: [],
+				update: ['x'],
+				delete: ['x'],
+			},
+		});
+	});
+});
