@@ -364,12 +364,19 @@ const AnyNotNullValue = (args: any): boolean => {
 	return args != null && args !== 'Null' && args[0] !== 'Null';
 };
 
+const isAnyNode = (arg: unknown): arg is AnyNode =>
+	Array.isArray(arg) && arg[0] === 'Any';
+
 const FieldOp = <T extends string>(type: T) =>
 	((args) => {
 		if (
 			AnyNotNullValue(args[0]) === false ||
 			AnyNotNullValue(args[1]) === false
 		) {
+			return false;
+		}
+		// `ANY(array)` is not valid as an entry of an `IN` list
+		if (isAnyNode(args[0]) || isAnyNode(args[1])) {
 			return false;
 		}
 		if (isFieldTypeNode(args[0])) {
@@ -1375,6 +1382,14 @@ const typeRules = {
 			(args): BooleanTypeNodes | NotEqualsNode | ExistsNode | false => {
 				checkArgs('Not', args, 1);
 				const [type, ...rest] = getAbstractSqlQuery(args, 0);
+				// `NOT (a = ANY(b))` is true when `a` equals no element of `b`, but
+				// `a != ANY(b)` is true when `a` differs from at least one of them
+				if (
+					(type === 'Equals' || type === 'NotEquals') &&
+					rest.some(isAnyNode)
+				) {
+					return false;
+				}
 				switch (type) {
 					case 'Not':
 						return BooleanValue(rest[0] as AbstractSqlQuery);
