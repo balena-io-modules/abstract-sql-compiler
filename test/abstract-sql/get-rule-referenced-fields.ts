@@ -338,7 +338,88 @@ describe('getRuleReferencedFields', () => {
 			test: {
 				create: ['field', ''],
 				update: ['field', ''],
-				delete: [''],
+				delete: ['field', ''],
+			},
+		});
+	});
+
+	it('should track deletes of every table that feeds a HAVING aggregate', () => {
+		// Each row of `a` adds another copy of `b.y` to the sum, so deleting rows of `a` can make it drop below 3
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Table', 'a']],
+					['From', ['Table', 'b']],
+					[
+						'Where',
+						['IsDistinctFrom', ['ReferencedField', 'a', 'x'], ['Number', 9]],
+					],
+					['GroupBy', [['ReferencedField', 'b', 'id']]],
+					[
+						'Having',
+						['LessThan', ['Sum', ['ReferencedField', 'b', 'y']], ['Number', 3]],
+					],
+				],
+			]),
+		).to.deep.equal({
+			a: {
+				create: ['x'],
+				update: ['x'],
+				delete: ['x'],
+			},
+			b: {
+				create: ['id', 'y'],
+				update: ['id', 'y'],
+				delete: ['id', 'y'],
+			},
+		});
+	});
+
+	it('should track every operation of tables in subqueries that filter the rows of a HAVING', () => {
+		// Inserting into `c` removes rows of `a` from their group, which can make its count drop below 2
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Table', 'a']],
+					[
+						'Where',
+						[
+							'NotExists',
+							[
+								'SelectQuery',
+								['Select', []],
+								['From', ['Table', 'c']],
+								[
+									'Where',
+									[
+										'Equals',
+										['ReferencedField', 'c', 'k'],
+										['ReferencedField', 'a', 'k'],
+									],
+								],
+							],
+						],
+					],
+					['GroupBy', [['ReferencedField', 'a', 'x']]],
+					['Having', ['LessThan', ['Count', '*'], ['Number', 2]]],
+				],
+			]),
+		).to.deep.equal({
+			a: {
+				create: ['k', 'x', ''],
+				update: ['k', 'x', ''],
+				delete: ['k', 'x', ''],
+			},
+			c: {
+				create: ['k'],
+				update: ['k'],
+				delete: ['k'],
 			},
 		});
 	});

@@ -183,6 +183,13 @@ const $getRuleReferencedFields = (
 	}
 	switch (rulePart[0]) {
 		case 'SelectQuery':
+			if (rulePart.some((node) => node[0] === 'Having')) {
+				// The aggregates of a `HAVING` see every row of the group, so any table that
+				// contributes rows to it, including through subqueries in the `WHERE`, can
+				// affect the result in either direction, eg with `HAVING SUM(b.y) < 3`
+				// deleting rows of another selected table removes rows from the sum
+				isSafe = IsSafe.Unknown;
+			}
 			// Update the current scope before trying to resolve field references
 			({ scope, currentlyScopedAliases } = getRuleReferencedScope(
 				rulePart,
@@ -244,20 +251,6 @@ const $getRuleReferencedFields = (
 		case 'Where':
 		case 'And':
 		case 'Exists':
-			rulePart.forEach((node: AbstractSqlQuery) => {
-				$getRuleReferencedFields(referencedFields, node, isSafe, {
-					scope,
-					currentlyScopedAliases,
-				});
-			});
-			return;
-		case 'Having':
-			scope = { ...scope };
-			for (const key of Object.keys(scope)) {
-				// Treat all entries under a `HAVING` as unknown since it can include counts in such a way
-				// that our expectations of safety do not hold
-				scope[key] = { ...scope[key], isSafe: IsSafe.Unknown };
-			}
 			rulePart.forEach((node: AbstractSqlQuery) => {
 				$getRuleReferencedFields(referencedFields, node, isSafe, {
 					scope,
