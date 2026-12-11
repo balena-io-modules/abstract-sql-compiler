@@ -26,6 +26,7 @@ import type {
 	InNode,
 	IsDistinctFromNode,
 	IsNotDistinctFromNode,
+	JoinTypeNodes,
 	LeftJoinNode,
 	LessThanNode,
 	LessThanOrEqualNode,
@@ -104,6 +105,15 @@ type RuleReferencedScope = {
 		starSources?: StarSources;
 	};
 };
+const joinNodeTypes = new Set([
+	'Join',
+	'LeftJoin',
+	'RightJoin',
+	'FullJoin',
+	'CrossJoin',
+]);
+const isJoinNode = (n: AbstractSqlType): n is JoinTypeNodes =>
+	joinNodeTypes.has(n[0]);
 const getRuleReferencedScope = (
 	rulePart: AbstractSqlQuery,
 	scope: RuleReferencedScope,
@@ -111,8 +121,19 @@ const getRuleReferencedScope = (
 ): { scope: RuleReferencedScope; currentlyScopedAliases: string[] } => {
 	const currentlyScopedAliases: string[] = [];
 	scope = { ...scope };
-	const fromNodes = rulePart.filter(isFromNode);
-	fromNodes.forEach((node) => {
+	const sourceNodes = rulePart.filter(
+		(n): n is FromNode | JoinTypeNodes => isFromNode(n) || isJoinNode(n),
+	);
+	// With an outer join, rows of the outer joined table (and for right/full joins the other tables too)
+	// can affect the result in either direction, so we treat all of them as unknown
+	if (
+		sourceNodes.some(
+			(n) => n[0] === 'LeftJoin' || n[0] === 'RightJoin' || n[0] === 'FullJoin',
+		)
+	) {
+		isSafe = IsSafe.Unknown;
+	}
+	sourceNodes.forEach((node) => {
 		const nested = node[1];
 		if (nested[0] === 'Alias') {
 			const [, from, alias] = nested;
