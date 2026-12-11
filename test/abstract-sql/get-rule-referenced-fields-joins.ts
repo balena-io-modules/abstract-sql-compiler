@@ -28,11 +28,6 @@ const innerJoinResult = {
 	a: { create: ['id'], update: ['id'], delete: [] },
 	b: { create: ['a', 'x'], update: ['a', 'x'], delete: [] },
 };
-const outerJoinResult = {
-	a: { create: ['id'], update: ['id'], delete: ['id'] },
-	b: { create: ['a', 'x'], update: ['a', 'x'], delete: ['a', 'x'] },
-};
-
 describe('getRuleReferencedFields with joins', () => {
 	it('should treat inner joined tables like other tables in the from', () => {
 		expect(
@@ -96,7 +91,7 @@ describe('getRuleReferencedFields with joins', () => {
 				),
 			),
 		).to.deep.equal({
-			a: { create: [''], update: [], delete: [''] },
+			a: { create: [''], update: [], delete: [] },
 			b: { create: ['x', 'id'], update: ['x', 'id'], delete: ['x', 'id'] },
 		});
 	});
@@ -176,17 +171,107 @@ describe('getRuleReferencedFields with joins', () => {
 		});
 	});
 
-	for (const joinType of ['LeftJoin', 'RightJoin', 'FullJoin'] as const) {
-		it(`should treat ${joinType} tables as able to affect the rule for any operation`, () => {
-			expect(
-				AbstractSqlCompiler.postgres.getRuleReferencedFields(
-					ruleWithJoin([
-						joinType,
-						['Alias', ['Table', 'b'], 'b'],
-						onAIdEqualsBA,
-					]),
-				),
-			).to.deep.equal(outerJoinResult);
+	it('should keep the safety of the preserved side of a left join and treat the other side as unknown', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields(
+				ruleWithJoin([
+					'LeftJoin',
+					['Alias', ['Table', 'b'], 'b'],
+					onAIdEqualsBA,
+				]),
+			),
+		).to.deep.equal({
+			a: { create: ['id'], update: ['id'], delete: [] },
+			b: { create: ['a', 'x'], update: ['a', 'x'], delete: ['a', 'x'] },
 		});
-	}
+	});
+
+	it('should keep the safety of the preserved side of a left join under EXISTS', () => {
+		const rule = ruleWithJoin([
+			'LeftJoin',
+			['Alias', ['Table', 'b'], 'b'],
+			onAIdEqualsBA,
+		]);
+		rule[0] = 'Exists';
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields(rule),
+		).to.deep.equal({
+			a: { create: [], update: ['id'], delete: ['id'] },
+			b: { create: ['a', 'x'], update: ['a', 'x'], delete: ['a', 'x'] },
+		});
+	});
+
+	it('should keep the safety of the preserved side of a right join and treat the other side as unknown', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields(
+				ruleWithJoin([
+					'RightJoin',
+					['Alias', ['Table', 'b'], 'b'],
+					onAIdEqualsBA,
+				]),
+			),
+		).to.deep.equal({
+			a: { create: ['id'], update: ['id'], delete: ['id'] },
+			b: { create: ['a', 'x'], update: ['a', 'x'], delete: [] },
+		});
+	});
+
+	it('should treat both sides of a full join as unknown', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields(
+				ruleWithJoin([
+					'FullJoin',
+					['Alias', ['Table', 'b'], 'b'],
+					onAIdEqualsBA,
+				]),
+			),
+		).to.deep.equal({
+			a: { create: ['id'], update: ['id'], delete: ['id'] },
+			b: { create: ['a', 'x'], update: ['a', 'x'], delete: ['a', 'x'] },
+		});
+	});
+
+	it('should treat everything before a right join as its nullable side', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'NotExists',
+				[
+					'SelectQuery',
+					['Select', []],
+					['From', ['Alias', ['Table', 'a'], 'a']],
+					['Join', ['Alias', ['Table', 'b'], 'b'], onAIdEqualsBA],
+					[
+						'RightJoin',
+						['Alias', ['Table', 'c'], 'c'],
+						[
+							'On',
+							[
+								'Equals',
+								['ReferencedField', 'b', 'id'],
+								['ReferencedField', 'c', 'b'],
+							],
+						],
+					],
+					[
+						'LeftJoin',
+						['Alias', ['Table', 'd'], 'd'],
+						[
+							'On',
+							[
+								'Equals',
+								['ReferencedField', 'c', 'id'],
+								['ReferencedField', 'd', 'c'],
+							],
+						],
+					],
+					['Where', ['Equals', ['ReferencedField', 'a', 'x'], ['Number', 1]]],
+				],
+			]),
+		).to.deep.equal({
+			a: { create: ['id', 'x'], update: ['id', 'x'], delete: ['id', 'x'] },
+			b: { create: ['a', 'id'], update: ['a', 'id'], delete: ['a', 'id'] },
+			c: { create: ['b', 'id'], update: ['b', 'id'], delete: [] },
+			d: { create: ['c'], update: ['c'], delete: ['c'] },
+		});
+	});
 });
