@@ -50,7 +50,9 @@ import type {
 } from './abstract-sql-compiler.js';
 import {
 	isAliasNode,
+	isFieldNode,
 	isFromNode,
+	isReferencedFieldNode,
 	isSelectNode,
 	isSelectQueryNode,
 	isTableNode,
@@ -93,10 +95,13 @@ enum IsSafe {
 	Delete = 'del',
 	Unknown = '',
 }
+type StarSources = { scope: RuleReferencedScope; aliases: string[] };
 type RuleReferencedScope = {
 	[aliasName: string]: {
 		tableName: string;
 		isSafe: IsSafe;
+		// The aliases, and their scope, that a derived table selects all fields of via `*`
+		starSources?: StarSources;
 	};
 };
 const getRuleReferencedScope = (
@@ -121,9 +126,14 @@ const getRuleReferencedScope = (
 					break;
 				case 'SelectQuery':
 					// Ignore SelectQuery in the From as we'll handle any fields it selects
-					// when we recurse in. With true scope handling however we could prune
-					// fields that don't affect the end result and avoid false positives
-					scope[alias] = { tableName: '', isSafe };
+					// when we recurse in, apart from those it selects via `*`. With true scope
+					// handling however we could prune fields that don't affect the end result
+					// and avoid false positives
+					scope[alias] = {
+						tableName: '',
+						isSafe,
+						starSources: getStarSources(from),
+					};
 					break;
 				default:
 					throw new Error(`Cannot handle aliased ${from[0]} nodes`);
@@ -136,6 +146,23 @@ const getRuleReferencedScope = (
 		}
 	});
 	return { scope, currentlyScopedAliases };
+};
+// Fields that a derived table selects via `*` are never referenced inside of it, so record
+// which of its tables they can come from for references to them to be forwarded to
+const getStarSources = (derivedQuery: SelectQueryNode): StarSources => {
+	const derivedScope = getRuleReferencedScope(derivedQuery, {}, IsSafe.Unknown);
+	const aliases: string[] = [];
+	for (const field of derivedQuery.find(isSelectNode)?.[1] ?? []) {
+		if (isFieldNode(field) && field[1] === '*') {
+			aliases.push(...derivedScope.currentlyScopedAliases);
+		} else if (isReferencedFieldNode(field) && field[2] === '*') {
+			if (derivedScope.scope[field[1]] == null) {
+				throw new Error(`Cannot resolve '${field[1]}.*' in derived table`);
+			}
+			aliases.push(field[1]);
+		}
+	}
+	return { scope: derivedScope.scope, aliases };
 };
 const getTableReferences = (
 	referencedFields: RuleReferencedFields,
@@ -153,9 +180,22 @@ const addReference = (
 	fieldName: string,
 ) => {
 	const a = scope[aliasName];
-	// The scoped tableName is empty in the case of an aliased from query
-	// and those fields will be covered when we recurse into them
-	if (a.tableName !== '') {
+	if (a.tableName === '') {
+		// The scoped tableName is empty in the case of an aliased from query and those fields
+		// will be covered when we recurse into them, except for those it selects via `*`, which
+		// are never referenced inside it, so we forward the reference to the tables that they
+		// could come from
+		if (a.starSources != null) {
+			for (const starAlias of a.starSources.aliases) {
+				addReference(
+					referencedFields,
+					a.starSources.scope,
+					starAlias,
+					fieldName,
+				);
+			}
+		}
+	} else {
 		const tableRefs = getTableReferences(referencedFields, a.tableName);
 		if (a.isSafe !== IsSafe.Insert) {
 			tableRefs.create.push(fieldName);
@@ -177,6 +217,7 @@ const $getRuleReferencedFields = (
 		scope: {},
 		currentlyScopedAliases: [],
 	},
+	isSelectListItem = false,
 ) => {
 	if (!Array.isArray(rulePart)) {
 		return;
@@ -225,6 +266,15 @@ const $getRuleReferencedFields = (
 			if (typeof aliasName !== 'string' || typeof fieldName !== 'string') {
 				throw new Error(`Invalid ReferencedField: ${rulePart}`);
 			}
+			if (fieldName === '*') {
+				if (!isSelectListItem) {
+					throw new Error(
+						`Cannot get the referenced fields of a whole row reference used as a value: '${aliasName}.*'`,
+					);
+				}
+				// It only matters through the fields it selects, see the `Select` case
+				return;
+			}
 			addReference(referencedFields, scope, aliasName, fieldName);
 			return;
 		}
@@ -232,6 +282,15 @@ const $getRuleReferencedFields = (
 			const [, fieldName] = rulePart;
 			if (typeof fieldName !== 'string') {
 				throw new Error(`Invalid ReferencedField: ${rulePart}`);
+			}
+			if (fieldName === '*') {
+				if (!isSelectListItem) {
+					throw new Error(
+						`Cannot get the referenced fields of a whole row reference used as a value: '*'`,
+					);
+				}
+				// It only matters through the fields it selects, see the `Select` case
+				return;
 			}
 			for (const aliasName of Object.keys(scope)) {
 				// We assume any unreferenced field can come from any of the scoped tables
@@ -257,6 +316,26 @@ const $getRuleReferencedFields = (
 					currentlyScopedAliases,
 				});
 			});
+			return;
+		case 'Select':
+			// A `*` in a select list only matters through the fields it selects, which are either
+			// tracked where they are referenced (for a derived table, see `getStarSources`) or
+			// can't affect the rule (for an `EXISTS`), and through the rows of its tables, whose
+			// inserts and deletes are tracked for every select, so it adds no references itself.
+			// This doesn't cover a subquery used as a value,
+			// eg `x IN (SELECT * FROM t)`, but that is only valid when `t` has a single field.
+			// Used as a value anywhere else, eg `f(t.*)`, it depends on every field of the table
+			// but we don't know which those are, so we throw instead and the rule is then checked
+			// for every operation
+			for (const node of rulePart[1] as AbstractSqlQuery[]) {
+				$getRuleReferencedFields(
+					referencedFields,
+					node,
+					IsSafe.Unknown,
+					{ scope, currentlyScopedAliases },
+					true,
+				);
+			}
 			return;
 		case 'Count':
 			if (rulePart[1] !== '*') {
