@@ -323,12 +323,14 @@ const isBooleanValue = (
 	| 'Substringof'
 	| 'Startswith'
 	| 'Endswith'
+	| 'EndsWith'
 	| StrictBooleanTypeNodes[0] => {
 	return (
 		type === 'Contains' ||
 		type === 'Substringof' ||
 		type === 'Startswith' ||
 		type === 'Endswith' ||
+		type === 'EndsWith' ||
 		AbstractSQLRules2SQL.isBooleanValue(type)
 	);
 };
