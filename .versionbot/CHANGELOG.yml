@@ -1,4 +1,42 @@
 - commits:
+    - subject: Type check that the SQL generator has a rule for every matched node type
+      hash: 619f3a50ad77d1d37c811f94a7c828879224c1d7
+      body: >
+        `typeRules` was typed as `Record<string, MatchFn>`, so nothing checked
+        that
+
+        every node type declared by the value type guards (`isTextValue`,
+
+        `isBooleanValue`, ...) or `UnknownValue` actually has a rule. It is now
+
+        required to have one for each of them.
+
+
+        This showed that `isBooleanValue` declared `EndsWith`/`Contains`, which
+
+        have no rule as the optimizer rewrites them, so its declared type now
+
+        excludes them and its body no longer accepts `EndsWith` (it never
+
+        accepted `Contains`). The optimizer's own `isBooleanValue` now accepts
+
+        `EndsWith` itself, alongside `Endswith`, so every guard's body matches
+        its
+
+        declared type. The only behaviour change is that an `EndsWith` node
+
+        passed straight to `AbstractSQLRules2SQL`, bypassing the optimizer, now
+
+        throws `Invalid "UnknownValue" type` instead of a `TypeError`.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 11.3.57
+  title: ""
+  date: 2026-12-14T03:39:30.524Z
+- commits:
     - subject: Update dependency lint-staged to v17.7.0
       hash: a13e9268f9f02599d234c48178a1801969df6d51
       body: |
