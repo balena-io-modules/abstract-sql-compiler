@@ -366,4 +366,29 @@ describe('getRuleReferencedFields', () => {
 			},
 		});
 	});
+
+	it('should not treat COUNT(*) `= 0` with a GROUP BY as equivalent to NOT EXISTS', () => {
+		expect(
+			AbstractSqlCompiler.postgres.getRuleReferencedFields([
+				'Equals',
+				[
+					'SelectQuery',
+					['Select', [['Count', '*']]],
+					['From', ['Alias', ['Table', 'test'], 'test.0']],
+					[
+						'Where',
+						['GreaterThan', ['ReferencedField', 'test.0', 'id'], ['Number', 5]],
+					],
+					['GroupBy', [['ReferencedField', 'test.0', 'group']]],
+				],
+				['Number', 0],
+			]),
+		).to.deep.equal({
+			test: {
+				create: ['', 'id', 'group'],
+				update: ['', 'id', 'group'],
+				delete: ['', 'id', 'group'],
+			},
+		});
+	});
 });
