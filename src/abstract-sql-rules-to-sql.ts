@@ -18,6 +18,7 @@ import type {
 	StrictDurationTypeNodes,
 	StrictTextArrayTypeNodes,
 	StrictJSONTypeNodes,
+	UnknownTypeNodes,
 } from './abstract-sql-compiler.js';
 import {
 	Engines,
@@ -165,7 +166,11 @@ export const isNumericValue = (
 const NumericValue = MatchValue(isNumericValue);
 export const isBooleanValue = (
 	type: unknown,
-): type is StrictBooleanTypeNodes[0] => {
+): type is Exclude<
+	StrictBooleanTypeNodes[0],
+	// These are rewritten to other nodes by the optimizer
+	'EndsWith' | 'Contains'
+> => {
 	return (
 		type === 'Boolean' ||
 		type === 'Not' ||
@@ -186,7 +191,6 @@ export const isBooleanValue = (
 		type === 'IsNotDistinctFrom' ||
 		type === 'IsDistinctFrom' ||
 		type === 'StartsWith' ||
-		type === 'EndsWith' ||
 		type === 'EqualsAny'
 	);
 };
@@ -739,7 +743,20 @@ const AddBind = (bind: Binding): string => {
 	}
 };
 
-const typeRules: Record<string, MatchFn> = {
+type GuardedType<T> = T extends (type: unknown) => type is infer U ? U : never;
+// Every node type that is matched by one of the value type guards or `UnknownValue` must have a rule
+type TypeRuleName =
+	| GuardedType<
+			| typeof isTextValue
+			| typeof isNumericValue
+			| typeof isBooleanValue
+			| typeof isDateValue
+			| typeof isArrayValue
+			| typeof isJSONValue
+			| typeof isDurationValue
+	  >
+	| UnknownTypeNodes[0];
+const typeRules: Record<TypeRuleName, MatchFn> & Record<string, MatchFn> = {
 	UnionQuery: (args, indent) => {
 		checkMinArgs('UnionQuery', args, 2);
 		return args
