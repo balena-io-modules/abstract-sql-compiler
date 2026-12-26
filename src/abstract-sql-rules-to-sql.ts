@@ -9,6 +9,9 @@ import type {
 	UpdateQueryNode,
 	DeleteQueryNode,
 	UpsertQueryNode,
+	SelectQueryStatementNode,
+	JoinTypeNodes,
+	TableNode,
 	CoalesceNode,
 	DurationNode,
 	StrictTextTypeNodes,
@@ -106,7 +109,7 @@ const UnknownValue: MetaMatchFn = (args, indent) => {
 	}
 };
 const MatchValue =
-	(matcher: (type: unknown) => type is string): MetaMatchFn =>
+	(matcher: (type: unknown) => type is TypeRuleName): MetaMatchFn =>
 	(args, indent) => {
 		const [type, ...rest] = args;
 		if (matcher(type)) {
@@ -274,7 +277,6 @@ const isAtomicNode = (n: AbstractSqlType): boolean =>
 	isFieldTypeNode(n) ||
 	n[0] === 'Bind' ||
 	n[0] === 'Null' ||
-	n[0] === 'Value' ||
 	n[0] === 'Text' ||
 	n[0] === 'Number' ||
 	n[0] === 'Real' ||
@@ -369,7 +371,10 @@ const NumberMatch = (type: string): MatchFn => {
 		return `${n}`;
 	};
 };
-const JoinMatch = (joinType: string): MatchFn => {
+// `CrossJoin` has its own rule, as it never has an `On`
+const JoinMatch = (
+	joinType: Exclude<JoinTypeNodes[0], 'CrossJoin'>,
+): MatchFn => {
 	let sqlJoinType: string;
 	switch (joinType) {
 		case 'Join':
@@ -383,9 +388,6 @@ const JoinMatch = (joinType: string): MatchFn => {
 			break;
 		case 'FullJoin':
 			sqlJoinType = 'FULL JOIN ';
-			break;
-		case 'CrossJoin':
-			sqlJoinType = 'CROSS JOIN ';
 			break;
 		default:
 			throw new Error(`Unknown join type: '${joinType}'`);
@@ -653,16 +655,18 @@ const SubtractDateDate: MatchFn = (args, indent) => {
 	}
 };
 
-const Value = (arg: any, indent: string): string => {
+const Value = (arg: AbstractSqlType, indent: string): string => {
 	switch (arg) {
 		case 'Default':
 			return 'DEFAULT';
 		default: {
+			if (!isAbstractSqlQuery(arg)) {
+				throw new SyntaxError(`Invalid type for Value ${arg}`);
+			}
 			const [type, ...rest] = arg;
 			switch (type) {
 				case 'Null':
 				case 'Bind':
-				case 'Value':
 				case 'Text':
 				case 'Number':
 				case 'Real':
@@ -756,7 +760,14 @@ type TypeRuleName =
 			| typeof isDurationValue
 	  >
 	| UnknownTypeNodes[0];
-const typeRules: Record<TypeRuleName, MatchFn> & Record<string, MatchFn> = {
+// Query, clause and table nodes, which have rules but aren't matched by the value type guards
+type ClauseRuleName =
+	| SelectQueryStatementNode[0]
+	| TableNode[0]
+	| InsertQueryNode[0]
+	| UpdateQueryNode[0]
+	| DeleteQueryNode[0];
+const typeRules: Record<TypeRuleName | ClauseRuleName, MatchFn> = {
 	UnionQuery: (args, indent) => {
 		checkMinArgs('UnionQuery', args, 2);
 		return args
