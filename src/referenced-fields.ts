@@ -271,7 +271,19 @@ const isCountEqualsZeroRule = (
 		ruleBody[0] !== 'Equals' ||
 		!isSelectQueryNode(ruleBody[1]) ||
 		ruleBody[2][0] !== 'Number' ||
-		ruleBody[2][1] !== 0
+		ruleBody[2][1] !== 0 ||
+		// The equivalence relies on `COUNT(*)` returning exactly one row, however `GROUP BY` returns a row per group
+		// (and so none, ie `NULL = 0`, when nothing matches), `HAVING` filters that row based on the count, and
+		// `LIMIT 0`/`OFFSET 1` drop it
+		ruleBody[1]
+			.slice(1)
+			.some(
+				(n) =>
+					n[0] === 'GroupBy' ||
+					n[0] === 'Having' ||
+					n[0] === 'Limit' ||
+					n[0] === 'Offset',
+			)
 	) {
 		return false;
 	}
@@ -596,7 +608,14 @@ export const insertAffectedIdsBinds = (
 		// SELECT (SELECT COUNT(*) ...) = 0
 		isCountEqualsZeroRule(abstractSql) ||
 		// SELECT NOT EXISTS (SELECT ...)
-		(abstractSql[0] === 'NotExists' && abstractSql[1][0] === 'SelectQuery')
+		(abstractSql[0] === 'NotExists' &&
+			isSelectQueryNode(abstractSql[1]) &&
+			// `HAVING` and `OFFSET` make whether any row is returned depend on several rows together, eg
+			// `NOT EXISTS (SELECT ... OFFSET 2)` means "at most 2 rows", so checking only the affected rows
+			// could miss a violation
+			!abstractSql[1]
+				.slice(1)
+				.some((n) => n[0] === 'Having' || n[0] === 'Offset'))
 	) {
 		const selectQueryNode = abstractSql[1] as SelectQueryNode;
 		const whereNode = selectQueryNode.slice(1).find(isWhereNode);
